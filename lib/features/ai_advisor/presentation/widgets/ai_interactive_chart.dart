@@ -65,7 +65,7 @@ class _AiInteractiveChartState extends ConsumerState<AiInteractiveChart> {
   void initState() {
     super.initState();
     _liveTimer = Timer.periodic(
-      const Duration(seconds: 3),
+      const Duration(seconds: 2),
       (_) => _pollLiveQuote(),
     );
   }

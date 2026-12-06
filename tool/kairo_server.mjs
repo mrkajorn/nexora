@@ -673,34 +673,52 @@ async function fetchLiveQuote(assetId, symbol, category, usdThb = 33.85) {
   if (hit && Date.now() - hit.at < 2000) return hit.data;
 
   const cryptoCfg = CRYPTO_CATALOG.find((c) => c.id === assetId || c.symbol === symbol);
-  if (cryptoCfg) {
-    const res = await fetch(
-      `https://data-api.binance.vision/api/v3/ticker/price?symbol=${cryptoCfg.binance}`,
-      { signal: AbortSignal.timeout(2500) },
-    );
-    if (res.ok) {
-      const d = await res.json();
-      const px = Number(d.price);
-      if (px > 0) {
-        const out = { price: px, timestampMs: Date.now() };
-        quoteCache.set(assetId, { at: Date.now(), data: out });
-        return out;
+  const dynamicBinanceSym =
+    cryptoCfg?.binance ||
+    (String(symbol || '').toUpperCase().endsWith('-USD')
+      ? `${String(symbol).toUpperCase().replace('-USD', '')}USDT`
+      : null);
+  if (dynamicBinanceSym) {
+    try {
+      const res = await fetch(
+        `https://data-api.binance.vision/api/v3/ticker/price?symbol=${encodeURIComponent(dynamicBinanceSym)}`,
+        { signal: AbortSignal.timeout(2200) },
+      );
+      if (res.ok) {
+        const d = await res.json();
+        const px = Number(d.price);
+        if (px > 0) {
+          const out = { price: px, timestampMs: Date.now() };
+          quoteCache.set(assetId, { at: Date.now(), data: out });
+          return out;
+        }
       }
-    }
+    } catch {}
   }
 
   const ySym = resolveYahooSymbolForChart(assetId, symbol, category);
   const res = await fetch(
-    `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ySym)}?interval=1m&range=1d`,
+    `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ySym)}?interval=1m&range=1d&includePrePost=true`,
     {
-      headers: { 'User-Agent': 'Mozilla/5.0 KairoMarketData/2.0' },
+      headers: { 'User-Agent': 'Mozilla/5.0 NexoraMarketData/1.1' },
       signal: AbortSignal.timeout(3000),
     },
   );
   if (res.ok) {
     const json = await res.json();
-    const meta = json?.chart?.result?.[0]?.meta;
-    const rawPx = Number(meta?.regularMarketPrice || 0);
+    const result = json?.chart?.result?.[0];
+    const meta = result?.meta;
+    const closes = (result?.indicators?.quote?.[0]?.close || []).filter(
+      (v) => typeof v === 'number' && Number.isFinite(v) && v > 0,
+    );
+    const lastBarPx = closes.length > 0 ? closes[closes.length - 1] : 0;
+    const rawPx = Number(
+      (meta?.marketState === 'POST' && meta?.postMarketPrice) ||
+        (meta?.marketState === 'PRE' && meta?.preMarketPrice) ||
+        lastBarPx ||
+        meta?.regularMarketPrice ||
+        0,
+    );
     if (rawPx > 0) {
       let scale = 1.0;
       if (assetId === 'THGOLD:965') {
@@ -709,12 +727,165 @@ async function fetchLiveQuote(assetId, symbol, category, usdThb = 33.85) {
         const cfg = ASSET_CATALOG.find((a) => a.id === assetId);
         if (cfg && cfg.unit > 1) scale = cfg.unit;
       }
-      const out = { price: rawPx * scale, timestampMs: Date.now() };
+      const prevRaw = Number(meta?.chartPreviousClose || rawPx);
+      const chg = prevRaw > 0 ? Number((((rawPx - prevRaw) / prevRaw) * 100).toFixed(2)) : 0;
+      const out = { price: rawPx * scale, changePct: chg, timestampMs: Date.now() };
       quoteCache.set(assetId, { at: Date.now(), data: out });
       return out;
     }
   }
   return null;
+}
+
+let liveTicksCache = { at: 0, payload: null };
+
+async function fetchLiveTicksBatch(extraSymbols = []) {
+  const cleanExtras = extraSymbols
+    .map((s) => String(s || '').trim().toUpperCase())
+    .filter((s) => s.length > 0 && s.length <= 20)
+    .slice(0, 30);
+
+  // If requesting only extra symbols for the 10,409+ global search, fetch them directly without blocking main cache
+  if (cleanExtras.length > 0) {
+    const extraTicks = {};
+    const extraChunks = [];
+    for (let i = 0; i < cleanExtras.length; i += 15) {
+      extraChunks.push(cleanExtras.slice(i, i + 15));
+    }
+    const extraRes = await Promise.allSettled(
+      extraChunks.map((chunk) =>
+        fetch(
+          `https://query1.finance.yahoo.com/v7/finance/spark?symbols=${encodeURIComponent(chunk.join(','))}&range=1d&interval=5m`,
+          {
+            headers: { 'User-Agent': 'Mozilla/5.0 NexoraMarketData/1.1' },
+            signal: AbortSignal.timeout(3000),
+          },
+        ).then((r) => (r.ok ? r.json() : null)),
+      ),
+    );
+    for (const resItem of extraRes) {
+      if (resItem.status !== 'fulfilled' || !resItem.value?.spark?.result) continue;
+      for (const entry of resItem.value.spark.result) {
+        const resp = entry?.response?.[0];
+        const meta = resp?.meta;
+        const closes = (resp?.indicators?.quote?.[0]?.close || []).filter(
+          (v) => typeof v === 'number' && Number.isFinite(v) && v > 0,
+        );
+        const lastPx = Number(
+          (meta?.marketState === 'POST' && meta?.postMarketPrice) ||
+            (meta?.marketState === 'PRE' && meta?.preMarketPrice) ||
+            (closes.length > 0 ? closes[closes.length - 1] : 0) ||
+            meta?.regularMarketPrice ||
+            0,
+        );
+        if (lastPx > 0) {
+          const prev = Number(meta?.chartPreviousClose || lastPx);
+          const chg = prev > 0 ? Number((((lastPx - prev) / prev) * 100).toFixed(2)) : 0;
+          extraTicks[entry.symbol.toUpperCase()] = { p: Number(lastPx.toPrecision(7)), c: chg };
+        }
+      }
+    }
+    return { ts: Date.now(), count: Object.keys(extraTicks).length, ticks: extraTicks };
+  }
+
+  if (liveTicksCache.payload && Date.now() - liveTicksCache.at < 1800) {
+    return liveTicksCache.payload;
+  }
+  const ticks = {};
+  const binanceSyms = CRYPTO_CATALOG.map((c) => c.binance);
+  // ALL 108+ curated equities, ETFs, Thai SET, DR, Gold, Commodities, Forex
+  const sparkTargets = ASSET_CATALOG;
+
+  const allYahooSyms = [...new Set(['THB=X', 'GC=F', ...sparkTargets.map((a) => a.yahoo)])];
+  const chunks = [];
+  for (let i = 0; i < allYahooSyms.length; i += 15) {
+    chunks.push(allYahooSyms.slice(i, i + 15));
+  }
+
+  const [binanceRes, ...yahooChunkRes] = await Promise.allSettled([
+    fetch(
+      `https://data-api.binance.vision/api/v3/ticker/24hr?symbols=${encodeURIComponent(JSON.stringify(binanceSyms))}`,
+      { signal: AbortSignal.timeout(2500) },
+    ).then((r) => (r.ok ? r.json() : [])),
+    ...chunks.map((chunk) =>
+      fetch(
+        `https://query1.finance.yahoo.com/v7/finance/spark?symbols=${encodeURIComponent(chunk.join(','))}&range=1d&interval=5m`,
+        {
+          headers: { 'User-Agent': 'Mozilla/5.0 NexoraMarketData/1.1' },
+          signal: AbortSignal.timeout(3000),
+        },
+      ).then((r) => (r.ok ? r.json() : null)),
+    ),
+  ]);
+
+  if (binanceRes.status === 'fulfilled' && Array.isArray(binanceRes.value)) {
+    for (const row of binanceRes.value) {
+      const cfg = CRYPTO_CATALOG.find((c) => c.binance === row.symbol);
+      const px = Number(row.lastPrice);
+      const chg = Number(row.priceChangePercent || 0);
+      if (cfg && px > 0) {
+        ticks[cfg.id] = { p: px, c: Number(chg.toFixed(2)) };
+      }
+    }
+  }
+
+  let usdThb = universeCache.payload?.usdThbRate || 33.85;
+  let xauUsd = universeCache.payload?.xauUsdSpot || 0;
+  let xauPrev = 0;
+
+  const byY = new Map();
+  for (const resItem of yahooChunkRes) {
+    if (resItem.status !== 'fulfilled' || !resItem.value?.spark?.result) continue;
+    for (const entry of resItem.value.spark.result) {
+      const resp = entry?.response?.[0];
+      const meta = resp?.meta;
+      const closes = (resp?.indicators?.quote?.[0]?.close || []).filter(
+        (v) => typeof v === 'number' && Number.isFinite(v) && v > 0,
+      );
+      const lastPx = Number(
+        (meta?.marketState === 'POST' && meta?.postMarketPrice) ||
+          (meta?.marketState === 'PRE' && meta?.preMarketPrice) ||
+          (closes.length > 0 ? closes[closes.length - 1] : 0) ||
+          meta?.regularMarketPrice ||
+          0,
+      );
+      if (lastPx > 0) {
+        const prev = Number(meta?.chartPreviousClose || lastPx);
+        byY.set(entry.symbol, {
+          p: lastPx,
+          prev,
+          c: prev > 0 ? Number((((lastPx - prev) / prev) * 100).toFixed(2)) : 0,
+        });
+      }
+    }
+  }
+  if (byY.size > 0) {
+    if (byY.has('THB=X')) usdThb = byY.get('THB=X').p;
+    if (byY.has('GC=F')) {
+      xauUsd = byY.get('GC=F').p;
+      xauPrev = byY.get('GC=F').prev;
+    }
+    if (xauUsd > 0 && usdThb > 0) {
+      const thGoldPx = xauUsd * (15.244 / 31.1034768) * 0.965 * usdThb;
+      const thGoldChg = xauPrev > 0 ? Number((((xauUsd - xauPrev) / xauPrev) * 100).toFixed(2)) : 0;
+      ticks['THGOLD:965'] = { p: Number(thGoldPx.toFixed(0)), c: thGoldChg };
+    }
+    for (const cfg of sparkTargets) {
+      const hit = byY.get(cfg.yahoo);
+      if (!hit) continue;
+      const unit = cfg.unit || 1;
+      ticks[cfg.id] = {
+        p: Number((hit.p * unit).toPrecision(7)),
+        c: hit.c,
+      };
+    }
+  }
+
+  const payload = { ts: Date.now(), count: Object.keys(ticks).length, ticks };
+  if (payload.count > 0) {
+    liveTicksCache = { at: Date.now(), payload };
+  }
+  return payload;
 }
 
 async function fetchCandlesForAsset(
@@ -1083,6 +1254,27 @@ const server = http.createServer(async (req, res) => {
     } catch (err) {
       res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ error: String(err) }));
+    }
+    return;
+  }
+
+  if (url.pathname === '/api/live-ticks') {
+    const extraRaw = (url.searchParams.get('extra') || '').trim();
+    const extraSyms = extraRaw ? extraRaw.split(',') : [];
+    try {
+      const ticksPayload = await fetchLiveTicksBatch(extraSyms);
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Access-Control-Allow-Origin': '*',
+        'Cache-Control': 'no-store',
+      });
+      res.end(JSON.stringify(ticksPayload));
+    } catch (err) {
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Access-Control-Allow-Origin': '*',
+      });
+      res.end(JSON.stringify({ ts: Date.now(), count: 0, ticks: {} }));
     }
     return;
   }

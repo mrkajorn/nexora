@@ -55,23 +55,59 @@ class _QuickJumpCommandPaletteState
   final TextEditingController _ctrl = TextEditingController();
   String _query = '';
   Timer? _debounce;
+  Timer? _globalTickTimer;
   bool _searchingGlobal = false;
   bool _resolvingSymbol = false;
   String? _resolveError;
   int _globalCatalogTotal = 10409;
   List<_GlobalTickerEntry> _globalResults = const <_GlobalTickerEntry>[];
+  Map<String, ({double price, double changePct})> _globalLiveTicks =
+      const <String, ({double price, double changePct})>{};
 
   @override
   void initState() {
     super.initState();
     _fetchGlobalSearch('');
+    _globalTickTimer = Timer.periodic(
+      const Duration(seconds: 3),
+      (_) => _pollVisibleGlobalTicks(),
+    );
   }
 
   @override
   void dispose() {
     _debounce?.cancel();
+    _globalTickTimer?.cancel();
     _ctrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _pollVisibleGlobalTicks() async {
+    if (_globalResults.isEmpty || !mounted) return;
+    final syms = _globalResults
+        .take(14)
+        .map((_GlobalTickerEntry e) => e.yahooSymbol)
+        .toList(growable: false);
+    if (syms.isEmpty) return;
+    try {
+      final uri = Uri.base.resolve(
+        '/api/live-ticks?extra=${Uri.encodeQueryComponent(syms.join(','))}',
+      );
+      if (uri.scheme != 'http' && uri.scheme != 'https') return;
+      final res = await http.get(uri).timeout(const Duration(seconds: 4));
+      if (!mounted || res.statusCode != 200) return;
+      final data = jsonDecode(res.body) as Map<String, dynamic>;
+      final raw = data['ticks'] as Map<String, dynamic>? ?? const <String, dynamic>{};
+      if (raw.isEmpty) return;
+      final next = Map<String, ({double price, double changePct})>.from(_globalLiveTicks);
+      raw.forEach((String sym, dynamic v) {
+        if (v is! Map<String, dynamic>) return;
+        final p = (v['p'] as num?)?.toDouble() ?? 0.0;
+        final c = (v['c'] as num?)?.toDouble() ?? 0.0;
+        if (p > 0) next[sym.toUpperCase()] = (price: p, changePct: c);
+      });
+      setState(() => _globalLiveTicks = next);
+    } catch (_) {}
   }
 
   void _onQueryChanged(String value) {
@@ -116,6 +152,7 @@ class _QuickJumpCommandPaletteState
           _globalResults = parsed;
           _searchingGlobal = false;
         });
+        _pollVisibleGlobalTicks();
       } else {
         setState(() => _searchingGlobal = false);
       }
@@ -458,6 +495,13 @@ class _QuickJumpCommandPaletteState
                               ),
                             ),
                             ...extraGlobal.map((_GlobalTickerEntry e) {
+                              final tick = _globalLiveTicks[e.yahooSymbol.toUpperCase()] ??
+                                  _globalLiveTicks[e.symbol.toUpperCase()];
+                              final hasTick = tick != null && tick.price > 0;
+                              final tickUp = hasTick && tick.changePct >= 0;
+                              final tickCol = tickUp
+                                  ? KairoColors.buyEmerald
+                                  : KairoColors.sellCoral;
                               return ListTile(
                                 dense: true,
                                 enabled: !_resolvingSymbol,
@@ -513,11 +557,43 @@ class _QuickJumpCommandPaletteState
                                     color: palette.inkSubtle,
                                   ),
                                 ),
-                                trailing: const Icon(
-                                  Icons.arrow_forward_ios_rounded,
-                                  size: 13,
-                                  color: KairoColors.dimeMint,
-                                ),
+                                trailing: hasTick
+                                    ? Column(
+                                        mainAxisAlignment: MainAxisAlignment.center,
+                                        crossAxisAlignment: CrossAxisAlignment.end,
+                                        children: <Widget>[
+                                          Text(
+                                            KairoFormatters.formatPrice(
+                                              tick.price,
+                                              nativeCurrency: e.currency,
+                                              displayInThb: displayInThb,
+                                              usdThbRate: usdThb,
+                                            ),
+                                            style: TextStyle(
+                                              fontFamily: 'JetBrains Mono',
+                                              fontSize: 12.5,
+                                              fontWeight: FontWeight.w700,
+                                              color: palette.inkPrimary,
+                                            ),
+                                          ),
+                                          Text(
+                                            KairoFormatters.formatSignedPct(
+                                              tick.changePct,
+                                            ),
+                                            style: TextStyle(
+                                              fontFamily: 'JetBrains Mono',
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.w700,
+                                              color: tickCol,
+                                            ),
+                                          ),
+                                        ],
+                                      )
+                                    : const Icon(
+                                        Icons.arrow_forward_ios_rounded,
+                                        size: 13,
+                                        color: KairoColors.dimeMint,
+                                      ),
                               );
                             }),
                           ],

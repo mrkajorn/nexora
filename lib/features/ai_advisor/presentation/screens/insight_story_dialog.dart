@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -41,15 +43,31 @@ class _InsightStoryPageState extends ConsumerState<InsightStoryPage> {
   double _budgetThb = 10000;
   bool _showTrancheSplitter = false;
   late final TextEditingController _budgetCtrl;
+  Timer? _headerQuoteTimer;
+  double? _polledHeaderPrice;
 
   @override
   void initState() {
     super.initState();
     _budgetCtrl = TextEditingController(text: '10000');
+    _headerQuoteTimer = Timer.periodic(
+      const Duration(seconds: 2),
+      (_) => _pollHeaderQuote(),
+    );
+  }
+
+  Future<void> _pollHeaderQuote() async {
+    final px = await ref
+        .read(aiAdvisorRepositoryProvider)
+        .getLiveQuote(asset: widget.insight);
+    if (mounted && px != null && px > 0 && px != _polledHeaderPrice) {
+      setState(() => _polledHeaderPrice = px);
+    }
   }
 
   @override
   void dispose() {
+    _headerQuoteTimer?.cancel();
     _budgetCtrl.dispose();
     super.dispose();
   }
@@ -78,10 +96,19 @@ class _InsightStoryPageState extends ConsumerState<InsightStoryPage> {
 
     final liveDetailAsync = ref.watch(assetLiveDetailProvider(insight.assetId));
     final liveDetail = liveDetailAsync.valueOrNull;
-    final livePx = (liveDetail != null && liveDetail.livePrice > 0)
-        ? liveDetail.livePrice
-        : insight.price;
-    final liveChg = liveDetail?.changePct ?? insight.changePct;
+    final liveTick = ref.watch(
+      livePriceTicksProvider.select((Map<String, LivePriceTick> m) => m[insight.assetId]),
+    );
+    final livePx = (_polledHeaderPrice != null && _polledHeaderPrice! > 0)
+        ? _polledHeaderPrice!
+        : (liveTick != null && liveTick.price > 0)
+            ? liveTick.price
+            : (liveDetail != null && liveDetail.livePrice > 0)
+                ? liveDetail.livePrice
+                : insight.price;
+    final liveChg = liveTick != null
+        ? liveTick.changePct
+        : (liveDetail?.changePct ?? insight.changePct);
     final isUp = liveChg >= 0;
     final changeColor = isUp ? KairoColors.buyEmerald : KairoColors.sellCoral;
 

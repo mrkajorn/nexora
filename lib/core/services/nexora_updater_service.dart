@@ -2,7 +2,7 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
-const String kNexoraAppVersion = '1.1.0';
+const String kNexoraAppVersion = '1.1.1';
 const String kNexoraDefaultGithubRepo = 'mrkajorn/nexora';
 
 class NexoraUpdateInfo {

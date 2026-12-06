@@ -47,15 +47,22 @@ class _AiInsightCardState extends ConsumerState<AiInsightCard> {
     final usdThb = ref.watch(liveUsdThbRateProvider);
     final isStarred =
         ref.watch(watchlistIdsProvider).contains(insight.assetId);
+    final liveTick = ref.watch(
+      livePriceTicksProvider.select((Map<String, LivePriceTick> m) => m[insight.assetId]),
+    );
+    final effectivePrice =
+        (liveTick != null && liveTick.price > 0) ? liveTick.price : insight.price;
+    final effectiveChangePct =
+        liveTick != null ? liveTick.changePct : insight.changePct;
 
     final formattedPrice = KairoFormatters.formatPrice(
-      insight.price,
+      effectivePrice,
       nativeCurrency: insight.currency,
       displayInThb: displayInThb && (!isForex || insight.currency == 'THB'),
       usdThbRate: usdThb,
       quoteCurrency: insight.quoteCurrency,
     );
-    final isUp = insight.changePct >= 0;
+    final isUp = effectiveChangePct >= 0;
     final changeColor = isUp ? KairoColors.buyEmerald : KairoColors.sellCoral;
 
     // Unified Semantic Badge & Color (handles 2-way Forex vs 3-zone Stocks cleanly)
@@ -261,7 +268,7 @@ class _AiInsightCardState extends ConsumerState<AiInsightCard> {
                             ),
                             const SizedBox(height: 3),
                             Text(
-                              '${isUp ? '▲' : '▼'} ${KairoFormatters.formatSignedPct(insight.changePct)}',
+                              '${isUp ? '▲' : '▼'} ${KairoFormatters.formatSignedPct(effectiveChangePct)}',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(

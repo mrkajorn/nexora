@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:http/http.dart' as http;
 
 import '../../../../core/isolate/ai_isolate_host.dart';
 import '../../data/datasources/ohlcv_rest_datasource.dart';
@@ -222,6 +224,93 @@ final assetCandlesProvider =
     );
     return repo.getAssetCandles(asset: asset, timeframe: query.timeframe);
   },
+);
+
+/// Real-time price tick snapshot streamed every 2 seconds from `/api/live-ticks`.
+class LivePriceTick {
+  const LivePriceTick({
+    required this.price,
+    required this.changePct,
+    required this.direction, // 1 = up, -1 = down, 0 = flat
+    required this.updatedAtMs,
+  });
+
+  final double price;
+  final double changePct;
+  final int direction;
+  final int updatedAtMs;
+}
+
+class LivePriceTicksNotifier extends StateNotifier<Map<String, LivePriceTick>> {
+  LivePriceTicksNotifier(this._ref) : super(const <String, LivePriceTick>{}) {
+    _startPolling();
+  }
+
+  final Ref _ref;
+  Timer? _timer;
+  bool _inFlight = false;
+
+  void _startPolling() {
+    _fetchOnce();
+    _timer = Timer.periodic(const Duration(seconds: 2), (_) => _fetchOnce());
+  }
+
+  Future<void> _fetchOnce() async {
+    if (_inFlight) return;
+    final uri = Uri.base.resolve('/api/live-ticks');
+    if (uri.scheme != 'http' && uri.scheme != 'https') return;
+    _inFlight = true;
+    try {
+      final res = await http.get(uri).timeout(const Duration(seconds: 4));
+      if (!mounted) return;
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body) as Map<String, dynamic>;
+        final rawTicks = data['ticks'] as Map<String, dynamic>? ?? const <String, dynamic>{};
+        if (rawTicks.isEmpty) return;
+        final nowMs = DateTime.now().millisecondsSinceEpoch;
+        final next = Map<String, LivePriceTick>.from(state);
+        var changed = false;
+        rawTicks.forEach((String id, dynamic v) {
+          if (v is! Map<String, dynamic>) return;
+          final p = (v['p'] as num?)?.toDouble() ?? 0.0;
+          final c = (v['c'] as num?)?.toDouble() ?? 0.0;
+          if (p <= 0) return;
+          final prev = state[id];
+          final dir = prev == null
+              ? 0
+              : (p > prev.price ? 1 : (p < prev.price ? -1 : prev.direction));
+          if (prev == null || prev.price != p || prev.changePct != c) {
+            changed = true;
+          }
+          next[id] = LivePriceTick(
+            price: p,
+            changePct: c,
+            direction: dir,
+            updatedAtMs: nowMs,
+          );
+        });
+        if (changed) {
+          state = next;
+          _ref.read(lastSyncedAtProvider.notifier).state = DateTime.now();
+        }
+      }
+    } catch (_) {
+      // Non-fatal: keep last known real prices
+    } finally {
+      _inFlight = false;
+    }
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+}
+
+final livePriceTicksProvider =
+    StateNotifierProvider<LivePriceTicksNotifier, Map<String, LivePriceTick>>(
+  (Ref ref) => LivePriceTicksNotifier(ref),
 );
 
 /// Fetches complete real-time OHLCV stats + news headlines for a dedicated asset page.
