@@ -1,0 +1,8 @@
+.dart_tool/
+.packages
+build/
+.DS_Store
+*.log
+*.dmg
+*.zip
+tool/sec_tickers_raw.json
