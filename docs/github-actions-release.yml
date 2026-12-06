@@ -1,0 +1,95 @@
+name: Build Standalone NEXORA Desktop Releases
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-web:
+    name: Build Flutter Web Bundle
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter test
+      - run: flutter build web --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nexora-web-build
+          path: build/web
+
+  package-desktop:
+    name: Package Standalone (${{ matrix.os }})
+    needs: build-web
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            script: dist:mac
+            artifact_glob: desktop/dist/NEXORA-macOS-*.dmg
+          - os: windows-latest
+            script: dist:win
+            artifact_glob: desktop/dist/NEXORA-Windows-Setup.exe
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: nexora-web-build
+          path: desktop/app/build/web
+      - name: Stage embedded data engine
+        shell: bash
+        run: |
+          mkdir -p desktop/app/tool
+          cp tool/kairo_server.mjs desktop/app/tool/
+          cp tool/global_universe_10k.json desktop/app/tool/
+      - name: Install Electron & electron-builder
+        working-directory: desktop
+        run: npm install
+      - name: Build Standalone Native Installer
+        working-directory: desktop
+        run: npm run ${{ matrix.script }}
+      - name: Upload Installer Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-${{ matrix.os }}
+          path: ${{ matrix.artifact_glob }}
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: package-desktop
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: installer-*
+          merge-multiple: true
+          path: release-assets
+      - name: Publish Release with Native Installers
+        uses: softprops/action-gh-release@v2
+        with:
+          name: NEXORA ${{ github.ref_name }} — True Standalone Desktop Release
+          body: |
+            ## NEXORA ${{ github.ref_name }} — Standalone Native Desktop Application
+
+            **Zero browser tabs. Zero terminal windows. Zero Node.js required.**
+            Install on any macOS or Windows computer and double-click **NEXORA** to launch in its own native desktop window with all **10,409+ global assets**, live **TradingView charts**, and **9-Technique SMC AI** built in.
+
+            ### Downloads
+            - **macOS (Apple Silicon)**: `NEXORA-macOS-arm64.dmg` — Drag **NEXORA** to Applications and open.
+            - **Windows (10/11 64-bit)**: `NEXORA-Windows-Setup.exe` — Run the one-click installer and launch from Desktop or Start Menu.
+          files: release-assets/*

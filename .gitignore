@@ -5,4 +5,8 @@ build/
 *.log
 *.dmg
 *.zip
+*.exe
 tool/sec_tickers_raw.json
+desktop/node_modules/
+desktop/dist/
+desktop/app/

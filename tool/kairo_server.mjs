@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const WEB_ROOT = path.resolve(__dirname, '../build/web');
+let WEB_ROOT = path.resolve(__dirname, '../build/web');
 const PORT = Number(process.env.PORT || 5180);
 
 // 10,409+ Real Global Asset Directory (SEC EDGAR + ETFs + SET + Crypto + Forex + Commodities)
@@ -1190,6 +1190,38 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, '127.0.0.1', () => {
-  console.log(`NEXORA v1.0 Live 10,400+ Global Assets + TradingView Relay listening on http://localhost:${PORT}`);
-});
+export async function startNexoraServer({
+  port = 0,
+  webRoot,
+  dataDir,
+} = {}) {
+  if (webRoot) WEB_ROOT = path.resolve(webRoot);
+  if (dataDir && GLOBAL_UNIVERSE_10K.length === 0) {
+    try {
+      const raw = await fs.readFile(
+        path.join(dataDir, 'global_universe_10k.json'),
+        'utf8',
+      );
+      GLOBAL_UNIVERSE_10K = JSON.parse(raw);
+    } catch {}
+  }
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, '127.0.0.1', () => {
+      const addr = server.address();
+      const boundPort = typeof addr === 'object' && addr ? addr.port : port;
+      console.log(
+        `NEXORA v1.1 Embedded Engine ready on http://127.0.0.1:${boundPort}`,
+      );
+      resolve({ server, port: boundPort });
+    });
+  });
+}
+
+if (process.env.NEXORA_EMBEDDED !== '1') {
+  server.listen(PORT, '127.0.0.1', () => {
+    console.log(
+      `NEXORA v1.1 Live 10,400+ Global Assets + TradingView Relay listening on http://localhost:${PORT}`,
+    );
+  });
+}

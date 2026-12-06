@@ -2,7 +2,7 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
-const String kNexoraAppVersion = '1.0.0';
+const String kNexoraAppVersion = '1.1.0';
 const String kNexoraDefaultGithubRepo = 'mrkajorn/nexora';
 
 class NexoraUpdateInfo {
@@ -92,9 +92,9 @@ class NexoraUpdaterService {
         if (dlUrl.isEmpty) continue;
         if (assetName.endsWith('.dmg')) {
           macUrl = dlUrl;
-        } else if (assetName.endsWith('.zip') && assetName.contains('win')) {
-          winUrl = dlUrl;
         } else if (assetName.endsWith('.exe')) {
+          winUrl = dlUrl;
+        } else if (assetName.endsWith('.zip') && assetName.contains('win')) {
           winUrl ??= dlUrl;
         }
       }
